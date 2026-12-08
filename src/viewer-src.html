@@ -1,0 +1,823 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>VSS Valkarian 3D 뷰어</title>
+<style>
+:root{--bg:#04101d;--ink:#dce9f5;--dim:#7f9ab3;--line:#24476a;--cy:#3fd2ff;--or:#ff9a1f}
+html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--ink);font:13px/1.5 system-ui,"Noto Sans KR",sans-serif}
+canvas{display:block;touch-action:none}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+header{position:fixed;left:16px;top:14px;pointer-events:none;border-left:3px solid var(--or);padding-left:12px}
+h1{margin:0;font-size:22px;letter-spacing:.18em}
+header p{margin:2px 0 0;color:var(--dim);letter-spacing:.14em;font-size:11px}
+nav{position:fixed;left:0;right:0;bottom:10px;display:flex;flex-wrap:wrap;gap:6px;justify-content:center;padding:0 8px}
+button{font:inherit;color:var(--ink);background:#08192bd9;border:1px solid var(--line);padding:6px 12px;cursor:pointer}
+button:hover,button:focus-visible{border-color:var(--cy);outline:none}
+button[aria-pressed=true]{background:#123d5c;border-color:var(--cy)}
+.gap{width:10px}
+#labels{position:fixed;inset:0;pointer-events:none;overflow:hidden}
+.lb{position:absolute;transform:translate(-50%,-100%);display:none;text-align:center;font-size:11px;white-space:nowrap}
+.lb span{display:block;background:#061523e6;border:1px solid var(--line);padding:2px 7px}
+.lb i{display:block;width:1px;height:26px;margin:auto;background:var(--cy)}
+#msg{position:fixed;inset:0;display:grid;place-items:center;color:var(--dim);pointer-events:none;text-align:center;padding:20px}
+.clean header,.clean nav button:not(#clean),.clean #labels{display:none}
+.clean #clean{opacity:.35}
+</style>
+<header><h1>VSS VALKARIAN</h1><p>KORVATH-CLASS CAPITAL BATTLESHIP · 1,362 m</p></header>
+<div id="labels"></div>
+<div id="msg">모델을 조립하는 중…</div>
+<style>
+#parts{position:fixed;right:12px;top:12px;width:176px;max-height:calc(100% - 120px);overflow:auto;background:#06121fd9;border:1px solid var(--line);padding:8px;display:flex;flex-direction:column;gap:4px}
+#parts button{text-align:left;padding:4px 8px;font-size:12px}
+#parts label{font-size:11px;color:var(--dim)} #parts input{width:100%;accent-color:var(--cy)}
+#info{font-size:11px;color:var(--cy);min-height:2.6em}
+.clean #parts{display:none}
+@media (max-width:700px){#parts{left:8px;right:8px;top:76px;width:auto;flex-direction:row;overflow-x:auto;align-items:center}#parts button{white-space:nowrap}#parts label{min-width:120px}#info{display:none}}
+</style>
+<aside id="parts">
+<button id="boom" aria-pressed="false">전체 분해</button>
+<label>분해 간격<input id="gap" type="range" min="0" max="100" value="0"></label>
+<button data-p="" aria-pressed="true">전체 보기</button>
+<div id="info">파츠 이름을 누르면 그 파츠만 보입니다.</div>
+</aside>
+<nav>
+<button data-v="hero">3/4</button><button data-v="side">좌현</button><button data-v="front">정면</button><button data-v="rear">후면</button><button data-v="top">상면</button><button data-v="bottom">하면</button>
+<span class="gap"></span>
+<button id="spin" aria-pressed="true">자동 회전</button><button id="lab" aria-pressed="false">부위 이름</button><button id="space" aria-pressed="true">우주 배경</button><button id="engine" aria-pressed="true">엔진</button><button id="clean" aria-pressed="false">UI 숨기기</button>
+</nav>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<script type="module">
+import * as THREE from 'three';
+import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
+import {RoomEnvironment} from 'three/addons/environments/RoomEnvironment.js';
+import {EffectComposer} from 'three/addons/postprocessing/EffectComposer.js';
+import {RenderPass} from 'three/addons/postprocessing/RenderPass.js';
+import {UnrealBloomPass} from 'three/addons/postprocessing/UnrealBloomPass.js';
+import {ConvexGeometry} from 'three/addons/geometries/ConvexGeometry.js';
+import {OutputPass} from 'three/addons/postprocessing/OutputPass.js';
+
+const V=(x,y,z)=>new THREE.Vector3(x,y,z);
+let seed=7; const rnd=()=>(seed=(seed*16807)%2147483647)/2147483647;
+
+const renderer=new THREE.WebGLRenderer({antialias:true,powerPreference:'high-performance'});
+renderer.setPixelRatio(Math.min(devicePixelRatio,1.75));
+renderer.setSize(innerWidth,innerHeight);
+renderer.toneMapping=THREE.ACESFilmicToneMapping;
+renderer.shadowMap.enabled=true; renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+document.body.prepend(renderer.domElement);
+const scene=new THREE.Scene();
+const camera=new THREE.PerspectiveCamera(30,innerWidth/innerHeight,5,30000);
+scene.environment=new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(),.04).texture;
+
+/* ---------- materials ---------- */
+function panelTex(){
+  const c=document.createElement('canvas'); c.width=c.height=1024;
+  const g=c.getContext('2d'); g.fillStyle='#fff'; g.fillRect(0,0,1024,1024);
+  (function split(x,y,w,h,d){
+    if(d>4||(d>2&&rnd()<.4)){
+      const s=240+rnd()*14|0; g.fillStyle=`rgb(${s},${s},${s})`; g.fillRect(x,y,w,h);
+      g.strokeStyle='#8d949e'; g.lineWidth=3; g.strokeRect(x,y,w,h);
+      return;
+    }
+    const t=.3+rnd()*.4;
+    if(w>h){split(x,y,w*t,h,d+1);split(x+w*t,y,w*(1-t),h,d+1);}
+    else{split(x,y,w,h*t,d+1);split(x,y+h*t,w,h*(1-t),d+1);}
+  })(0,0,1024,1024,0);
+  const t=new THREE.CanvasTexture(c); t.wrapS=t.wrapT=THREE.RepeatWrapping; t.colorSpace=THREE.SRGBColorSpace; t.anisotropy=8; return t;
+}
+const tex=panelTex();
+const std=(color,o={})=>new THREE.MeshStandardMaterial({color,metalness:.45,roughness:.45,flatShading:true,envMapIntensity:.55,...o});
+const M={
+  white:std(0xc9ced6,{map:tex}),
+  white2:std(0xaab1bc,{map:tex}),
+  grey:std(0x565e6a,{map:tex,metalness:.6}),
+  dark:std(0x1b2028,{metalness:.7,roughness:.55}),
+  orange:std(0xf5820d,{metalness:.2,roughness:.45}),
+  blue:new THREE.MeshBasicMaterial({color:new THREE.Color(.12,1.5,2.6)}),
+  lamp0:new THREE.MeshBasicMaterial(), lamp1:new THREE.MeshBasicMaterial(), lamp2:new THREE.MeshBasicMaterial(),
+  gun:std(0x5d646e,{metalness:.85,roughness:.34}),
+  lampW:new THREE.MeshBasicMaterial({color:new THREE.Color(1.1,1.2,1.2)}),
+  hallW:std(0x5a6676,{metalness:.7,roughness:.5}),
+  hallF:std(0x3f4d60,{metalness:.5,roughness:.45}),
+  plate:std(0x8a96a8,{map:tex,metalness:.55,roughness:.5}),
+  amber:new THREE.MeshBasicMaterial({color:new THREE.Color(2.4,1.05,.2)}),
+};
+
+/* ---------- geometry helpers ---------- */
+const ship=new THREE.Group(); scene.add(ship);
+function boxUV(geo){
+  const g=geo.index?geo.toNonIndexed():geo; g.computeVertexNormals();
+  const p=g.attributes.position,n=g.attributes.normal,uv=new Float32Array(p.count*2);
+  for(let i=0;i<p.count;i++){
+    const ax=Math.abs(n.getX(i)),ay=Math.abs(n.getY(i)),az=Math.abs(n.getZ(i));
+    const [u,v]=ay>=ax&&ay>=az?[p.getX(i),p.getZ(i)]:az>=ax?[p.getX(i),p.getY(i)]:[p.getZ(i),p.getY(i)];
+    uv[i*2]=u/260; uv[i*2+1]=v/260;
+  }
+  g.setAttribute('uv',new THREE.BufferAttribute(uv,2)); return g;
+}
+const parts=new Map();               // geometry is merged per material at the end
+let cur='core';                       // "part" or "part:direction"
+const use=k=>cur=k;
+let hOff=-9;
+function add(geo,mat){ if(cur==='hangar')geo.translate(0,hOff,0); if(!parts.has(cur))parts.set(cur,new Map()); const m=parts.get(cur); if(!m.has(mat))m.set(mat,[]); m.get(mat).push(boxUV(geo)); }
+const groups=new Map();
+function grp(k){ if(!groups.has(k)){const g=new THREE.Group(); ship.add(g); groups.set(k,g);} return groups.get(k); }
+const side=q=>q>0?'P':'S';
+const boxG=new THREE.BoxGeometry(1,1,1);
+function box(mat,x,y,z,sx,sy,sz,rx=0,ry=0,rz=0){
+  const g=boxG.clone(); g.applyMatrix4(new THREE.Matrix4().compose(V(x,y,z),new THREE.Quaternion().setFromEuler(new THREE.Euler(rx,ry,rz)),V(sx,sy,sz))); add(g,mat);
+}
+function beam(mat,a,b,h,w){
+  const d=b.clone().sub(a),g=boxG.clone();
+  g.applyMatrix4(new THREE.Matrix4().compose(a.clone().add(b).multiplyScalar(.5),new THREE.Quaternion().setFromUnitVectors(V(1,0,0),d.clone().normalize()),V(d.length()+2,h,w))); add(g,mat);
+}
+function cyl(mat,a,b,r1,r2=r1,seg=8){
+  const d=b.clone().sub(a),g=new THREE.CylinderGeometry(r2,r1,d.length(),seg);
+  g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(V(0,1,0),d.clone().normalize()));
+  g.translate((a.x+b.x)/2,(a.y+b.y)/2,(a.z+b.z)/2); add(g,mat);
+}
+// loft: each section is [x, [[z,y],...]] with equal point counts
+function loft(mat,secs){
+  const pos=[],n=secs[0][1].length;
+  const P=(s,i)=>[secs[s][0],secs[s][1][i%n][1],secs[s][1][i%n][0]];
+  const tri=(a,b,c)=>pos.push(...a,...b,...c);
+  for(let s=0;s<secs.length-1;s++)for(let i=0;i<n;i++){tri(P(s,i),P(s+1,i),P(s+1,i+1));tri(P(s,i),P(s+1,i+1),P(s,i+1));}
+  const L=secs.length-1;
+  for(let i=1;i<n-1;i++){tri(P(0,0),P(0,i),P(0,i+1));tri(P(L,0),P(L,i+1),P(L,i));}
+  // make winding outward
+  let vol=0; const a=V(),b=V(),c=V();
+  for(let i=0;i<pos.length;i+=9){a.fromArray(pos,i);b.fromArray(pos,i+3);c.fromArray(pos,i+6);vol+=a.dot(b.cross(c));}
+  if(vol<0)for(let i=0;i<pos.length;i+=9)for(let k=0;k<3;k++){const t=pos[i+3+k];pos[i+3+k]=pos[i+6+k];pos[i+6+k]=t;}
+  const g=new THREE.BufferGeometry(); g.setAttribute('position',new THREE.Float32BufferAttribute(pos,3)); add(g,mat);
+}
+// flat slab from 3D corner points, extruded by offset vector
+function slab(mat,pts,off){
+  const pos=[],top=pts.map(p=>p.clone().add(off)),n=pts.length;
+  const tri=(a,b,c)=>pos.push(a.x,a.y,a.z,b.x,b.y,b.z,c.x,c.y,c.z);
+  for(let i=1;i<n-1;i++){tri(top[0],top[i],top[i+1]);tri(pts[0],pts[i+1],pts[i]);}
+  for(let i=0;i<n;i++){const j=(i+1)%n;tri(pts[i],pts[j],top[j]);tri(pts[i],top[j],top[i]);}
+  let vol=0; const a=V(),b=V(),c=V(),o=pts[0];
+  for(let i=0;i<pos.length;i+=9){a.fromArray(pos,i).sub(o);b.fromArray(pos,i+3).sub(o);c.fromArray(pos,i+6).sub(o);vol+=a.dot(b.cross(c));}
+  if(vol<0)for(let i=0;i<pos.length;i+=9)for(let k=0;k<3;k++){const t=pos[i+3+k];pos[i+3+k]=pos[i+6+k];pos[i+6+k]=t;}
+  const g=new THREE.BufferGeometry(); g.setAttribute('position',new THREE.Float32BufferAttribute(pos,3)); add(g,mat);
+}
+
+/* ---------- hull profile (traced from top / side references) ---------- */
+// image pixel -> model units
+const K=1.93, MX=px=>(px-405)*K-668, MY=py=>(558-py)*K;
+const WID=[[-668,2],[-600,26],[-500,56],[-400,80],[-280,97],[-80,101],[80,104],[200,108],[300,120],[450,114],[540,98],[610,86],[680,70]];
+function W(x){let i=0; while(i<WID.length-2&&x>WID[i+1][0])i++; const a=WID[i],b=WID[i+1]; return a[1]+(b[1]-a[1])*THREE.MathUtils.clamp((x-a[0])/(b[0]-a[0]),0,1);}
+// px, deck top, upper-opening top, lower-opening bottom, keel bottom
+const PR=[[405,555.5,556.5,557.5,558.5],[430,549,557.5,558.5,567],[460,545,557.5,558.5,573],[490,540,557.5,558.5,578],[520,537,557.5,558.5,581],
+ [545,534,557.5,558.5,583],[590,530,557,560,584],[620,528,548,578,584],[645,526,540,579,584],[700,524,537,581,586],[800,524,537,582,586],
+ [870,523,538,578,585],[960,522,540,579,586],[1040,521,540,578,583],[1068,522,541,576,581]];
+const ST=PR.map(r=>[MX(r[0])]);
+function at(x){
+  const px=(x+668)/K+405; let i=0; while(i<PR.length-2&&px>PR[i+1][0])i++;
+  const a=PR[i],b=PR[i+1],t=THREE.MathUtils.clamp((px-a[0])/(b[0]-a[0]),0,1),L=k=>MY(a[k]+(b[k]-a[k])*t);
+  const yt=L(1),hi=L(2),lo=L(3),yb=L(4); return {w:W(x),yt,yb,h:yt-yb,hi,lo};
+}
+const cut=-400;
+const XA=[...ST.map(a=>a[0]).filter(x=>x<cut),cut], XB=[cut,...ST.map(a=>a[0]).filter(x=>x>cut)];
+function hull(partB,mat,fn){ use('bow'); loft(mat,XA.map(fn)); use(partB); loft(mat,XB.map(fn)); }
+// upper armoured deck
+hull('armor',M.white,x=>{const s=at(x),w=s.w;return [x,[[-w,s.hi],[-w*.9,s.hi+(s.yt-s.hi)*.42],[-w*.46,s.yt],[w*.46,s.yt],[w*.9,s.hi+(s.yt-s.hi)*.42],[w,s.hi],[w*.84,s.hi-3],[-w*.84,s.hi-3]]];});
+// keel
+hull('belly',M.white2,x=>{const s=at(x),w=s.w;const k=x<-420?1:.66;return [x,[[-w*.92*k,s.lo],[w*.92*k,s.lo],[w*.82*k,Math.max(s.lo-8,s.yb+1)],[w*.4*k,s.yb],[-w*.4*k,s.yb],[-w*.82*k,Math.max(s.lo-8,s.yb+1)]]];});
+// inner core (recessed, dark)
+const HX0=88,HX1=292;
+const coreFn=x=>{const s=at(x),k=x<-420?.9:x>HX1?.42:.66,w=s.w*k;return [x,[[-w,s.lo-1],[w,s.lo-1],[w,s.hi],[-w,s.hi]]];};
+use('bow'); loft(M.dark,XA.map(coreFn));
+use('core'); loft(M.dark,[...XB.filter(x=>x<HX0),HX0].map(coreFn)); use('engine'); loft(M.plate,[HX1,...XB.filter(x=>x>HX1)].map(coreFn));
+// side structure traced from the reference; each piece is a bevelled prism bent along the hull width
+function prism(mat,pts,q,off=0,th=10,flare=null){
+  const m=pts.map(([a,b])=>new THREE.Vector2(MX(a),MY(b))), dense=[];
+  for(let i=0;i<m.length;i++){const a=m[i],b=m[(i+1)%m.length],n=Math.max(1,Math.ceil(Math.abs(b.x-a.x)/24)); for(let k=0;k<n;k++)dense.push(a.clone().lerp(b,k/n));}
+  const bv=Math.min(1.8,th*.25);
+  const g=new THREE.ExtrudeGeometry(new THREE.Shape(dense),{depth:th-bv*2,bevelThickness:bv,bevelSize:bv,bevelOffset:-bv,bevelSegments:1});
+  const P=g.attributes.position;
+  for(let i=0;i<P.count;i++){const x=P.getX(i),y=P.getY(i),z=P.getZ(i)+bv; P.setZ(i,q*(W(x)+off+(flare?flare(x,y):0)-th+z));}
+  if(q<0){ // mirrored: restore outward winding
+    const G=g.index?g.toNonIndexed():g, A=G.attributes.position.array;
+    for(let i=0;i<A.length;i+=9)for(let k=0;k<3;k++){const t=A[i+3+k];A[i+3+k]=A[i+6+k];A[i+6+k]=t;}
+    add(G,mat); return;
+  }
+  add(g,mat);
+}
+// nose pieces that run past the bow/hull seam: the part ahead of it stays with the bow, the rest goes to the frame
+function clipX(pts,x,keepLess){const o=[];for(let i=0;i<pts.length;i++){const a=pts[i],b=pts[(i+1)%pts.length],ia=keepLess?a[0]<=x:a[0]>=x,ib=keepLess?b[0]<=x:b[0]>=x;
+  if(ia)o.push(a); if(ia!==ib){const t=(x-a[0])/(b[0]-a[0]);o.push([x,a[1]+(b[1]-a[1])*t]);}}return o;}
+const SEAM=(cut+668)/K+405;
+function prismSplit(mat,pts,q,off,th){
+  use('bow'); const f=clipX(pts,SEAM,true); if(f.length>2)prism(mat,f,q,off,th);
+  use('frame:'+side(q)); const r=clipX(pts,SEAM,false); if(r.length>2)prism(mat,r,q,off,th);
+  use('bow');
+}
+// glowing strip given in image pixels
+function strip(mat,a,b,py,q,off,h=2.2){const x=MX((a+b)/2); box(mat,x,MY(py),q*(W(x)+off+(off<-20?5.5:0)),(b-a)*K,h*1.3,1.4);}
+const ramp=(a,b,v)=>x=>v*THREE.MathUtils.clamp((x-MX(a))/(MX(b)-MX(a)),0,1);
+for(const q of [-1,1]){
+  use('frame:'+side(q));
+  // heavy middle stringer
+  prism(M.white,[[604,559],[700,559.5],[870,559],[912,554],[912,562],[880,567],[700,567],[596,566]],q,5,13);
+  prism(M.white2,[[610,567],[700,568],[860,568],[858,570.5],[700,570.5],[610,569]],q,-1,8);
+  // upper storey: broad leaning pillars
+  prism(M.white,[[612,561],[630,561],[668,536],[650,536]],q,2,11);
+  prism(M.white,[[674,561],[687,561],[705,535],[692,535]],q,1,10);
+  prism(M.white,[[747,561],[760,561],[800,535],[787,535]],q,1,10);
+  prism(M.white,[[814,561],[825,561],[836,543],[825,543]],q,1,10);
+  for(const a of [687,760,825])prism(M.grey,[[a+1,560],[a+5,560],[a+(a===825?16:23),a===825?543:537],[a+(a===825?12:19),a===825?543:537]],q,-7,5);
+  // upper rail under the deck armour
+  prism(M.white,[[648,535],[800,534],[800,539],[644,540]],q,2,9);
+  // lower storey: pillar, V-brace and lower rail
+  prism(M.white,[[660,584],[673,584],[691,566],[678,566]],q,2,11);
+  prism(M.white,[[694,581],[705,581],[713,589],[737,566],[754,566],[724,596],[708,596]],q,3,12);
+  prism(M.white,[[596,576],[668,579],[668,586],[610,583],[592,579]],q,2,10);
+  prism(M.white2,[[672,581],[697,581],[704,587],[672,586]],q,0,8);
+  prism(M.white,[[843,597],[853,597],[870,576],[860,576]],q,1,10);
+  prism(M.grey,[[718,590],[760,584],[862,584],[862,588],[760,589],[724,595]],q,-12,8);
+  // upper-deck gallery with orange lip
+  prism(M.white,[[789,540],[801,537],[856,538],[868,542],[858,548],[801,548]],q,10,18);
+  prism(M.orange,[[791,541],[813,541],[816,544],[797,544]],q,11,4);
+  prism(M.orange,[[844,541],[857,541],[855,544],[844,544]],q,11,4);
+  for(const a of [801,813]){prism(M.white2,[[a,561],[a+5,561],[a+11,547],[a+6,547]],q,3,9); prism(M.orange,[[a+5.5,559],[a+7,559],[a+11,549],[a+9.5,549]],q,4,2);}
+  // aft blade: the stringer widens and climbs into the tail
+  const fl=ramp(870,985,24);
+  prism(M.white,[[858,556],[933,542],[960,539],[1010,535],[1096,535],[1096,544],[1022,547],[984,548],[962,554],[902,558],[870,564]],q,4,13,fl);
+  prism(M.white2,[[900,547],[950,541],[1000,540],[985,545],[920,550]],q,7,6,fl);
+  prism(M.white,[[860,571],[935,572],[1000,580],[1003,587],[935,578],[860,576]],q,3,11,fl);
+  prism(M.white2,[[998,576],[1078,570],[1080,575],[1000,584]],q,-2,11,fl);
+  prism(M.white,[[887,569],[899,556],[910,556],[896,571]],q,2,10,fl);
+  prism(M.white,[[960,553],[977,550],[1006,580],[998,587]],q,5,13,fl);
+  prism(M.white,[[991,576],[1011,546],[1024,546],[1003,579]],q,4,12,fl);
+  prism(M.orange,[[1052,573],[1074,571],[1078,574],[1056,576]],q,-1,3,fl);
+  // slim interior ribs, seen through the openings
+  for(const a of [632,716,775,846,925,1038]){prism(M.dark,[[a,560],[a+5,560],[a+16,538],[a+11,538]],q,-17,5); prism(M.dark,[[a-8,582],[a-3,582],[a+8,566],[a+3,566]],q,-17,5);}
+  // light bars: one continuous line per row, set into the recessed wall (the hangar hall has its own lighting)
+  const bar=(a,b,py,mat,h=2.4)=>{for(let x=a;x<b;x+=24){const e=Math.min(x+24,b),X=MX((x+e)/2); box(mat,X,MY(py),q*(W(X)*(X>HX1?.42:.66)+2.2),(e-x)*K-1,h,1.2);}};
+  for(const [a,b,py,m] of [[634,790,545,M.blue],[634,790,552.5,M.blue],[900,1040,545,M.blue],[900,1040,552.5,M.blue],[606,790,571,M.blue],[900,1062,572,M.blue],[606,790,577,M.amber],[900,1062,578,M.amber]])bar(a,b,py,m,m===M.amber?1.6:2.4);
+  // ventral hangar frontage seen below the stringer
+  strip(M.white2,757,862,589,q,-14,3.4); strip(M.grey,757,862,594,q,-16,4);
+  for(let a=762;a<860;a+=9)strip((a-762)/9%2<1?M.amber:M.blue,a,a+3,591.5,q,-12,1.8);
+
+  use('armor');
+  prism(M.dark,[[560,537],[572,533],[627,531.5],[616,539],[570,539.5]],q,1.5,7);
+  prism(M.white,[[558,540],[618,540],[630,533],[634,534],[620,542.5],[560,542.5]],q,3,6);
+  prism(M.dark,[[846,529],[872,529],[884,536],[858,536]],q,1.5,5);
+  prism(M.white,[[598,544],[648,534],[800,531.5],[870,531],[868,534],[800,534.5],[650,537],[601,546]],q,2.5,7);
+  // nose: solid armour with the long light slot
+  use('bow');
+  prismSplit(M.dark,[[526,567],[541,558.5],[598,558],[608,563],[597,573],[552,571]],q,2.2,44);
+  use('frame:'+side(q)); strip(M.blue,562,578,560.8,q,3.2,3); strip(M.blue,579.5,589,560.8,q,3.2,3); strip(M.blue,591,593,560.8,q,3.2,3); use('bow'); strip(M.amber,545,547,564,q,3.2);
+  prismSplit(M.white,[[522,569],[541,556],[600,555.5],[598,558.5],[542,559],[528,570]],q,5,44);
+  prismSplit(M.white,[[526,569],[597,573],[610,563],[618,561],[598,578],[530,573]],q,4,44);
+  prism(M.orange,[[425,557],[481,555.5],[478,558.5],[428,559.5]],q,2,4);
+  prism(M.orange,[[503,556.5],[513,556.5],[511,558.5],[501,558.5]],q,2,4);
+  prism(M.dark,[[431,560],[453,560.5],[450,564],[437,563.5]],q,1.6,4);
+  prism(M.dark,[[488,567],[527,567.5],[526,569],[489,568.5]],q,1.4,3);
+  use('frame:'+side(q)); prism(M.orange,[[591,558],[598,549],[606,549],[599,558]],q,1,14); use('bow');
+  prism(M.grey,[[537,572],[552,572],[560,590],[549,591]],q,-2,16);
+  use('belly'); prism(M.white2,[[600,576],[640,576],[636,586.5],[604,586.5]],q,-3,22);
+}
+
+for(const q of [-1,1]){
+  use('belly');
+  const xs=[-300,-190,-80,30,140,250,360,470,580];
+  const rail=x=>V(x,at(x).yb+4,q*(at(x).w-8)), inner=x=>V(x,at(x).yb,q*at(x).w*.55);
+  for(let i=0;i<xs.length-1;i++){const a=xs[i],b=xs[i+1],m=(a+b)/2,sm=at(m);
+    beam(M.white2,inner(a),inner(b),6,8); beam(M.white2,i%2?rail(a):inner(a),i%2?inner(b):rail(b),5,8); beam(M.grey,inner(a),rail(a),4,5);
+    box(rnd()<.65?M.blue:M.amber,m,sm.yb-3,q*sm.w*.72,18+rnd()*20,1.5,3);}
+}
+// deck armour plates (raised, staggered)
+function plate(x0,x1,f0,f1,lift,mat){
+  const top=(x,f)=>{const s=at(x),a=Math.abs(f),y=a<=.46?s.yt:a<=.9?s.yt+(s.hi+(s.yt-s.hi)*.42-s.yt)*(a-.46)/.44:s.hi+(s.yt-s.hi)*.42*(1-a)/.1;return V(x,y,f*s.w);};
+  use((x0+x1)/2<cut?'bow':'armor');
+  const c=[top(x0+9,f0),top(x1-9,f0),top(x1,f1),top(x0,f1)];
+  slab(mat,c,V(0,lift,0));
+}
+for(const q of [-1,1]){
+  for(const [a,b] of [[-590,-505],[-495,-405],[-390,-290],[-275,-170],[-155,-50],[250,335],[350,445],[460,560]])plate(a,b,q*.16,q*.45,3.5,M.white);
+  for(const [a,b] of [[-545,-440],[-425,-300],[-215,-90],[-70,60],[80,190],[200,300],[390,520]])plate(a,b,q*.52,q*.86,3,M.white2);
+  for(const [a,b] of [[-455,-415],[180,215],[420,470]])plate(a,b,q*.74,q*.9,5,M.orange);
+  use('bow');
+  beam(M.orange,V(-640,-8,q*13),V(-525,-2,q*50),3,3);
+}
+// deck seam lines + rivet rows
+const deckY=(x,f)=>{const s=at(x),a=Math.abs(f);return a<=.46?s.yt:s.yt+(s.hi+(s.yt-s.hi)*.42-s.yt)*(a-.46)/.44;};
+const DP=(x,f,d=.6)=>V(x,deckY(x,f)+d,f*at(x).w);
+for(let x=-600;x<580;x+=116){use(x<cut?'bow':'armor');
+  for(const q of [-1,1]){beam(M.dark,DP(x,q*.17),DP(x,q*.46),.9,1.2); beam(M.dark,DP(x,q*.46),DP(x,q*.89),.9,1.2);
+    }}
+for(const f of [-.68,-.46,.46,.68])for(let i=0;i<XB.length-1;i++){use('armor');beam(M.dark,DP(XB[i],f),DP(XB[i+1],f),.9,1.1);}
+
+// bow sensor suite
+use('bow');
+function lens(x,y,z,r,dir){const d=dir.clone().normalize(),o=V(x,y,z),P=k=>o.clone().addScaledVector(d,k);
+  cyl(M.grey,P(-3),P(3),r*1.5,r*1.3,6); cyl(M.dark,P(3),P(4),r*1.15,r*1.15,6); cyl(M.blue,P(4),P(5.2),r*.75,r*.5,12);}
+for(const q of [-1,1]){
+  for(const [x,r] of [[-575,3.4],[-525,4.4],[-472,5.2]]){const v=DP(x,q*.3,4); lens(v.x,v.y,v.z,r,V(-.15,1,0));}
+  beam(M.blue,V(-640,-6,q*10),V(-545,-7,q*(at(-545).w+1)),2.2,2); beam(M.blue,V(-545,-7,q*(at(-545).w+1)),V(-436,-8,q*(at(-436).w+1.5)),2.2,2);
+  const v=DP(-455,q*.12,1); cyl(M.white,v,v.clone().add(V(-6,16,0)),1.4,.6); box(M.blue,v.x-6,v.y+16,v.z,2.4,2.4,2.4);
+}
+lens(-612,DP(-612,0,3).y,0,3.6,V(-.25,1,0));
+// dorsal trench, nose slot
+use('bow');
+box(M.dark,-590,5,0,80,5,10);
+use('armor');
+// surface greebles
+use('armor');
+
+/* ---------- ventral hangar & keel details ---------- */
+use('hangar');
+box(M.grey,190,-53,0,182,5,100);
+for(const q of [-1,1]){
+  box(M.dark,190,-57,q*25,156,4,38);
+  for(const z of [q*5,q*45])box(M.white2,190,-58,z,164,4,3);
+  for(const x of [110,270])box(M.white2,x,-58,q*25,4,4,43);
+  // sliding door leaves with split lines
+  for(let k=0;k<4;k++){const x=133+k*38; box(M.grey,x,-60,q*25,35,2.4,34); box(M.dark,x,-61.4,q*25,1.2,1,30); box(M.dark,x,-61.4,q*25,31,1,1.2);
+    box(M.orange,x,-61.5,q*39,20,1,2.4);}
+  // sequenced guide lights
+  for(let k=0;k<12;k++)for(const z of [q*2.5,q*48])box(M['lamp'+k%3],115+k*13.6,-61,z,5,2,2.6);
+}
+for(let k=0;k<5;k++)box(M['lamp'+k%3],104-k*14,-57,0,6,2,6);
+use('belly');
+for(const [x,l] of [[-380,38],[-160,60],[-60,40],[380,60],[520,50]]){const s=at(x);box(M.grey,x,s.yb-2,0,l,5,s.w*.28);box(M.amber,x,s.yb-5,0,3,1,14);box(M.blue,x+l*.3,s.yb-5,s.w*.2,16,1,2);}
+
+// lower armour seam lines
+const BP=(x,f)=>V(x,at(x).yb-.7,f*at(x).w*.66);
+for(let x=-420;x<600;x+=62){ if(x>95&&x<285)continue;
+  beam(M.dark,BP(x,-.38),BP(x,.38),1,1.3);
+  for(const q of [-1,1]){const t=at(x),m=V(x,t.lo-t.h*.1-.4,q*t.w*.82*.66);beam(M.dark,BP(x,q*.4),m,1,1.3);
+    for(const f of [.1,.22,.34]){const v=BP(x+6,q*f);box(M.dark,v.x,v.y,v.z,2,1.4,2);}}}
+for(const f of [-.2,.2])for(const [x0,x1] of [[-420,-250],[-250,-80],[-80,90],[290,450],[450,600]])beam(M.dark,BP(x0,f),BP(x1,f),1,1.2);
+
+/* ---------- turrets ---------- */
+const hull3=(mat,pts)=>add(new ConvexGeometry(pts),mat);
+/* ---------- hangar hall: the bay above the ventral doors, as in the interior reference ---------- */
+{
+  use('hangar'); hOff=0;
+  const L=HX1-HX0, cx=(HX0+HX1)/2, FY=-38, CY=37, H=CY-FY, hw=x=>at(x).w*.9, pz=x=>at(x).w*.64;
+  box(M.hallF,cx,FY-6,0,L-1,12,hw(cx)*2);                         // reflective deck
+  box(M.hallW,cx,CY+1.5,0,L-1,3,hw(cx)*2);                        // ceiling
+  for(const z of [-62,-20,20,62])box(M.blue,cx,FY+.4,z,L-16,.5,1.3); // deck lanes
+  for(let x=HX0+14;x<HX1-8;x+=24)for(const z of [-40,40])box(M.amber,x,FY+.4,z,5,.5,5);
+  // central lift pad that continues down to the ventral doors
+  box(M.dark,cx,FY+.3,0,110,.6,60); for(const z of [-30,30])box(M.blue,cx,FY+.7,z,110,.5,1.4); for(const x of [cx-55,cx+55])box(M.blue,x,FY+.7,0,1.4,.5,60);
+  for(let x=HX0+8;x<HX1-4;x+=17){
+    box(M.hallW,x,CY-5,0,3,10,hw(x)*2-2);                          // ceiling ribs
+    for(const q of [-1,1])box(M.lampW,x+8.5,CY-.6,q*34,9,1,3);     // ceiling lights between ribs
+  }
+  for(let x=HX0+17;x<HX1-6;x+=34)for(const q of [-1,1]){
+    box(M.hallW,x,(FY+CY)/2,q*pz(x),6,H,5); box(M.blue,x,(FY+CY)/2,q*(pz(x)-2.8),1.2,H-14,1.2);   // pillars with a lit seam
+  }
+  for(const q of [-1,1]){                                          // side gallery
+    box(M.hallW,cx,-4,q*(pz(cx)-3),L-4,3,12); box(M.lampW,cx,-1.8,q*(pz(cx)-9),L-10,.8,1);
+    for(const [x,y] of [[HX0+1.5,0],[HX0+1.5,20],[HX1-1.5,0],[HX1-1.5,20],[HX0+1.5,-22],[HX1-1.5,-22]])box(M.blue,x,y,q*30,1,2,30);
+  }
+  // parked craft: two lines of fighters and a gunship on the lift pad
+  const craft=(x,z,k,rot=0)=>{
+    const P=(a,b,c)=>{const v=V(a*k,b*k,c*k).applyAxisAngle(V(0,1,0),rot);return V(x+v.x,FY+v.y,z+v.z);};
+    hull3(M.white,[[-17,3,0],[-3,2,6],[-3,2,-6],[-3,9,4],[-3,9,-4],[15,2,6],[15,2,-6],[15,9,4],[15,9,-4]].map(a=>P(...a)));
+    for(const q of [-1,1]){
+      hull3(M.white2,[[2,3.5,5],[15,3.5,5],[12,3.5,20],[16,3.5,20],[2,5,5],[15,5,5],[12,5,20],[16,5,20]].map(([a,b,c])=>P(a,b,q*c)));
+      hull3(M.orange,[[12,3.4,17],[16,3.4,20],[12,5.2,17],[16,5.2,20]].map(([a,b,c])=>P(a,b,q*c)));
+      hull3(M.white,[[11,9,3],[17,9,3],[16,17,6],[18,17,6],[11,9,2],[17,9,2]].map(([a,b,c])=>P(a,b,q*c)));
+      const g=P(2,0,q*7); cyl(M.dark,V(g.x,FY,g.z),V(g.x,FY+3,g.z),.9*k,.9*k,6);
+    }
+    const c=P(-6,9.6,0); box(M.blue,c.x,c.y,c.z,5*k,1.6*k,3*k); const e=P(16,5.5,0); box(M.blue,e.x,e.y,e.z,1,3.4*k,5*k);
+  };
+  for(const x of [118,152,228,262])for(const q of [-1,1])craft(x,q*58,1.15,Math.PI*0);
+  craft(190,0,2.2);
+  box(M.hallW,HX1+1,(FY+CY)/2,0,3,H,hw(HX1)*2); for(const q of [-1,1])for(const y of [-20,0,20])box(M.blue,HX1-.8,y,q*50,.8,2,60);
+  hOff=-9;
+}
+/* ---------- engine room: reactor core up front, feed lines and pump behind it, then a shroud that closes onto the six nozzles ---------- */
+{
+  use('engine');
+  const XC0=296, XC1=378, xc=(XC0+XC1)/2, wz=x=>at(x).w*.8;
+  // armoured reactor chamber, full height from keel to deck, so it is carried by both
+  const sec=x=>{const w=wz(x);return [[w,-24],[w,24],[w*.76,37.5],[-w*.76,37.5],[-w,24],[-w,-24],[-w*.76,-37.5],[w*.76,-37.5]];};
+  hull3(M.white2,[XC0,XC1].flatMap(x=>sec(x).map(([z,y])=>V(x,y,z))));
+  hull3(M.white,[XC0-4,XC1+4].flatMap(x=>{const w=wz(x)*.55;return [[w,38],[-w,38],[w*.8,40.5],[-w*.8,40.5]].map(([z,y])=>V(x,y,z));}));
+  for(const q of [-1,1]){
+    const zf=q*wz(xc);
+    // hex-framed core window with concentric glowing rings
+    cyl(M.white,V(xc,0,zf),V(xc,0,zf+q*4),23,23,6); cyl(M.dark,V(xc,0,zf+q*4),V(xc,0,zf+q*5),19.5,19.5,6);
+    cyl(M.blue,V(xc,0,zf+q*5),V(xc,0,zf+q*6),17,17,6); cyl(M.dark,V(xc,0,zf+q*6),V(xc,0,zf+q*6.6),13.5,13.5,6);
+    cyl(M.blue,V(xc,0,zf+q*6.6),V(xc,0,zf+q*7.2),12,12,6); cyl(M.dark,V(xc,0,zf+q*7.2),V(xc,0,zf+q*7.8),7.5,7.5,6);
+    cyl(M.lampW,V(xc,0,zf+q*7.8),V(xc,0,zf+q*8.6),6,6,6);
+    for(const dx of [-33,33])box(M.orange,xc+dx,0,zf+q*.8,5,34,1.6);
+    for(const y of [-30,30])box(M.blue,xc,y,zf+q*.8,62,2,1.6);
+    for(const dx of [-29,29])for(const y of [-14,14])box(M.grey,xc+dx,y,zf+q*.6,3,3,2);
+    // chamfer plates catch light and tie the chamber into the deck and keel
+    box(M.orange,xc,38.2,q*wz(xc)*.88,70,.8,2.4);
+  }
+  // coolant tanks (upper) and radiators (lower), then feed lines, all behind the frame openings
+  for(const q of [-1,1]){
+    const zT=q*68, yU=21, yL=-21;
+    for(const [x0,x1] of [[388,470]]){
+      cyl(M.white2,V(x0,yU,zT),V(x1,yU,zT),13,13,24); cyl(M.white2,V(x1,yU,zT),V(x1+9,yU,zT),13,7,24); cyl(M.white2,V(x0-9,yU,zT),V(x0,yU,zT),7,13,24);
+      for(let x=x0+10;x<x1;x+=24)cyl(M.grey,V(x-1.6,yU,zT),V(x+1.6,yU,zT),13.8,13.8,24);
+      cyl(M.orange,V((x0+x1)/2-3,yU,zT),V((x0+x1)/2+3,yU,zT),13.6,13.6,24);
+    }
+    for(let x=392;x<=470;x+=7.5)box(M.grey,x,yL,zT,1.5,26,38);
+    box(M.orange,431,yL+13.4,zT,80,.8,38);
+    for(const [y,dz] of [[30,0],[10,10],[-10,0],[-30,10]]){
+      const z=q*(88+dz*.4); cyl(M.gun,V(378,y,z),V(540,y,z),2.4,2.4,10);
+      for(let x=396;x<540;x+=32)cyl(M.white2,V(x-1.4,y,z),V(x+1.4,y,z),4.2,4.2,10);
+    }
+    cyl(M.gun,V(378,0,q*60),V(482,21,zT),3.4,3.4,10);
+    cyl(M.grey,V(520,-27,q*72),V(520,27,q*72),9.5,9.5,16); cyl(M.white2,V(520,-3,q*72),V(520,3,q*72),12,12,16);
+    box(M.white2,520,8,q*84,15,15,15); cyl(M.blue,V(520,-30,q*72),V(520,-26,q*72),7,7,16); cyl(M.blue,V(520,26,q*72),V(520,30,q*72),7,7,16);
+  }
+  // shroud: continues the deck above and the keel below and narrows onto the nozzle cluster
+  const shroud=(x,w,y0,y1)=>{const h=y1-y0;return [x,[[-w*.88,y0],[w*.88,y0],[w,y0+h*.25],[w,y0+h*.8],[w*.8,y1],[-w*.8,y1],[-w,y0+h*.8],[-w,y0+h*.25]]];};
+  loft(M.white,[shroud(548,97,-47,44),shroud(594,93,-49,47),shroud(612,91,-50,48)]);
+  loft(M.dark,[shroud(614,88,-48,46),shroud(632,86,-49,47)]);   // dark honeycomb backing the nozzles, as in the rear reference
+  loft(M.white2,[shroud(546,98.5,-48,-18),shroud(594,94.5,-50,-20),shroud(612,92,-51,-20)].map(([x,pts])=>[x,pts.slice(0,3).concat(pts.slice(7).map(([z,y])=>[z,y]))]).slice(0,3).map(([x,p])=>[x,[[p[0][0],p[0][1]],[p[1][0],p[1][1]],[p[2][0],p[2][1]],[p[2][0],p[2][1]+14],[-p[2][0],p[2][1]+14],[-p[2][0],p[2][1]],[p[3][0],p[3][1]],[p[0][0],p[0][1]]].slice(0,8)]));
+  for(const q of [-1,1]){
+    for(const y of [-26,0,26])beam(M.grey,V(546,y,q*95),V(636,y,q*90),1.4,1.6);
+    box(M.blue,592,14,q*93.8,78,2.2,1.2); box(M.orange,566,-14,q*94.5,26,2.6,1.2); box(M.blue,604,-14,q*92,46,1.6,1.2);
+  }
+}
+
+function turret(x,y,z,up=1,k=1){
+  const P=(a,b,c)=>V(x+a*k,y+up*b*k,z+c*k);
+  const both=(mat,list)=>hull3(mat,list.flatMap(([a,b,c])=>[P(a,b,c),P(a,b,-c)]));
+  const bx=(mat,a,b,c,sx,sy,sz)=>{const v=P(a,b,c); box(mat,v.x,v.y,v.z,sx*k,sy*k,sz*k);};
+  cyl(M.dark,P(2,-1,0),P(2,3,0),17*k,16*k,20); cyl(M.gun,P(2,2.4,0),P(2,4,0),15*k,15*k,20);
+  both(M.gun,[[-13,3,10],[17,3,12],[-10,9,9],[15,9,11]]);            // mechanical pedestal
+  for(const q of [-1,1]){ for(const a of [-9,1,11])bx(M.dark,a,5.5,q*12,6,4.5,3); bx(M.blue,12,6,q*13.8,2,1.4,.8);
+    bx(M.grey,-15,3.5,q*9,8,4,6); }
+  // faceted gun house
+  both(M.white,[[-12,9,10],[-6,9,14],[19,9,14],[25,10,10],[-10,15,9],[-1,21,11],[18,21,11],[25,17,8]]);
+  both(M.white2,[[3,21,7],[17,21,8],[6,23.5,5],[15,23.5,6]]);
+  both(M.grey,[[24,10,9],[33,11,8],[24,18,8],[32,17,7]]);              // bustle
+  bx(M.dark,-10,13.5,0,4,7,15); bx(M.dark,2,24,0,6,1,7); bx(M.blue,-2,21.6,6,3,1,2);
+  for(const q of [-1,1]){
+    for(const a of [11,14.5,18]){const v=P(a,15.5,q*12.9); box(M.orange,v.x,v.y,v.z,1.6*k,6.5*k,1*k,0,0,-.22*up);}
+    bx(M.orange,4,10,q*14.3,15,1.7,.8); bx(M.dark,-1,15,q*12.6,6,3,1);
+  }
+  for(const c of [-5,5]){
+    cyl(M.gun,P(-8,13,c),P(-22,13,c),4*k,3.6*k,12); cyl(M.gun,P(-22,13,c),P(-56,13,c),2.5*k,2.2*k,12);
+    for(const a of [-20,-34,-52])cyl(M.dark,P(a,13,c),P(a-3.4,13,c),3.4*k,3.4*k,12);
+    cyl(M.dark,P(-55.8,13,c),P(-56.4,13,c),1.5*k,1.5*k,10);
+  }
+}
+use('weapons:top');
+for(const x of [-485,-335,-170])turret(x,at(x).yt+1,0,1,x<-400?1.05:1.35);
+for(const q of [-1,1]){
+  use('weapons:'+side(q));
+  for(const x of [-170,-40]){const s=at(x);box(M.grey,x,s.yt-17,q*(s.w-2),42,7,26);turret(x,s.yt-16,q*(s.w+4),1,.92);}
+  use('weapons:bottom');
+  for(const [x,z] of [[-262,35],[70,45],[350,40]])turret(x,at(x).yb+1,q*z,-1,.85);
+  use('weapons:top');
+  turret(395,at(395).yt+3,q*50,1,.95);
+}
+
+/* ---------- bridge tower ---------- */
+// pointed hexagonal plan: prow at x0, stern at x1
+const plan=(x0,x1,w,y)=>{const L=x1-x0; return [[x0,.2],[x0+L*.26,.78],[x0+L*.5,1],[x1-L*.14,.82],[x1,.45]].flatMap(([x,f])=>[V(x,y,f*w),V(x,y,-f*w)]);};
+const tier=(mat,a,b)=>hull3(mat,[...plan(...a),...plan(...b)]);
+// glazed band that flares outward toward the roof, with mullions and lit panes
+function glazing(x0,x1,w,y0,y1){
+  tier(M.dark,[x0+9,x1-5,w*.8,y0],[x0,x1,w,y1]);
+  const A=plan(x0+9,x1-5,w*.8,y0), B=plan(x0,x1,w,y1);
+  for(const side0 of [0,1])for(let e=0;e<3;e++){
+    const i=e*2+side0, a=A[i], b=A[i+2], c=B[i+2], d=B[i], n=Math.max(2,Math.round(d.distanceTo(c)/11));
+    const out=V().subVectors(c,d).cross(V(0,1,0)).normalize(); if(out.z*(side0?-1:1)<0)out.negate();
+    const Q=(u,v,o)=>a.clone().lerp(b,u).lerp(d.clone().lerp(c,u),v).addScaledVector(out,o);
+    for(let k=0;k<=n;k++)beam(M.white2,Q(k/n,0,.6),Q(k/n,1,.6),1.5,1.5);
+    for(let k=0;k<n;k++){beam(M.blue,Q((k+.14)/n,.64,.5),Q((k+.86)/n,.64,.5),(y1-y0)*.22,.8);
+      if((k+e)%3)beam(M.blue,Q((k+.2)/n,.3,.5),Q((k+.8)/n,.3,.5),(y1-y0)*.13,.8);}
+  }
+  beam(M.blue,V(x0+.4,y1-3.5,-w*.17),V(x0+.4,y1-3.5,w*.17),3,1);
+}
+// visor roof: thin overhanging slab with a raised crown
+function roof(x0,x1,w,y,t){
+  tier(M.white,[x0+5,x1,w*.96,y],[x0,x1+2,w*1.06,y+t*.45]);
+  tier(M.white,[x0,x1+2,w*1.06,y+t*.45],[x0+20,x1-12,w*.7,y+t]);
+  for(const q of [-1,1]){beam(M.orange,V(x0+(x1-x0)*.6,y+t*.5,q*w*1.05),V(x0+(x1-x0)*.78,y+t*.5,q*w*.96),2,1.5);
+    beam(M.dark,V(x0+24,y+t+.4,q*w*.3),V(x1-26,y+t+.4,q*w*.4),.8,2.4);}
+}
+use('bridge');
+tier(M.white2,[18,300,62,58],[40,285,50,73]);
+tier(M.grey,[62,235,40,72],[56,238,44,79]);
+glazing(36,214,52,77,90); roof(24,226,56,90,10);
+for(const q of [-1,1]){
+  hull3(M.white,[V(130,66,q*50),V(230,66,q*58),V(250,66,q*46),V(160,92,q*44),V(222,92,q*46),V(240,84,q*40)]);
+  beam(M.orange,V(150,73,q*55),V(190,78,q*54),3,2); box(M.blue,214,80,q*52.5,22,3,1);
+}
+tier(M.dark,[104,206,30,99],[100,210,32,109]);
+for(const q of [-1,1]){for(const x of [118,140,162,184])box(M.white2,x,104,q*31.5,4,11,3); box(M.amber,151,102,q*32,14,2,1);}
+roof(86,252,38,108,8);
+tier(M.grey,[116,180,20,115],[112,182,22,122]);
+glazing(82,178,34,121,132); roof(70,190,36,132,7);
+for(const q of [-1,1]){
+  hull3(M.white,[V(104,132,q*33),V(150,132,q*34),V(132,134,q*58),V(142,134,q*58),V(110,136,q*33),V(146,136,q*33)]);
+  box(M.blue,136,133,q*54,6,2,5);
+}
+tier(M.white2,[112,172,16,139],[120,164,11,145]);
+// mast, yardarms and antennae
+cyl(M.white,V(142,145,0),V(142,166,0),4.5,3,8); cyl(M.grey,V(142,166,0),V(142,196,0),1.8,.8,6);
+box(M.white,142,160,0,12,3,46); box(M.white,142,172,0,7,2,26); cyl(M.orange,V(142,178,0),V(142,181,0),2.4);
+for(const q of [-1,1]){cyl(M.white,V(142,161,q*20),V(142,176,q*20),1,.6,6); box(M.blue,142,162,q*23,3,2,2);}
+for(const [x,z,y,h] of [[178,12,116,66],[188,-10,116,50],[232,24,100,44],[232,-24,100,44],[98,18,139,20],[98,-18,139,20]]){
+  cyl(M.gun,V(x,y,z),V(x,y+h*.2,z),3.2,2.6,8); cyl(M.white,V(x,y+h*.2,z),V(x,y+h,z),1.6,.7,6);
+  cyl(M.orange,V(x,y+h*.55,z),V(x,y+h*.63,z),2.2); box(M.amber,x,y+h,z,1.8,1.8,1.8);
+}
+cyl(M.gun,V(246,92,0),V(246,104,0),4,4,8); tier(M.white,[228,268,18,104],[234,262,14,111]); box(M.blue,229,107,0,1.4,3,8);
+
+/* ---------- wings and fins ---------- */
+for(const q of [-1,1]){
+  // surface seams on a quad (a,b = root, d,c = tip), lifted by o
+  const seams=(a,b,c,d,o)=>{const P=(u,v)=>a.clone().lerp(b,u).lerp(d.clone().lerp(c,u),v).add(o);
+    for(const v of [.28,.55,.8])beam(M.dark,P(.04,v),P(.96,v),.9,1.1);
+    for(const u of [.33,.67])beam(M.dark,P(u,.05),P(u,.95),.9,1.1);
+    for(const u of [.08,.42,.58,.92])for(const v of [.1,.38,.68,.9]){const p=P(u,v);box(M.dark,p.x,p.y,p.z,2,2,2);}
+    for(const v of [.36,.45])beam(M.orange,P(.72,v),P(.95,v),1.8,2.6);
+    box(M.blue,P(.5,.97).x,P(.5,.97).y,P(.5,.97).z,5,3,3);};
+  use('wings:'+side(q));
+  // stern shoulder armour
+  use('armor');
+  const fl=ramp(870,985,24);
+  prism(M.white,[[950,540],[983,521.5],[999,520],[1066,521],[1096,532],[1096,537],[1022,537],[966,545]],q,2,34,fl);
+  prism(M.white2,[[962,538],[986,525],[996,525],[972,540]],q,5,6,fl);
+  prism(M.orange,[[1000,524.5],[1024,524],[1027,527],[1003,528]],q,4,4,fl);
+  prism(M.dark,[[1041,531],[1070,531],[1076,535],[1050,536]],q,3,4,fl);
+  // upper tail fin: upright and thin, so it reads as the tall mast pair seen from behind
+  const up=()=>0, upZ=(x,y)=>-W(x)+80;
+  prism(M.white,[[1020,524],[1040,505],[1078,474],[1100,472],[1075,524]],q,0,5,upZ);
+  prism(M.white2,[[1030,521],[1048,505],[1082,478],[1066,521]],q,1.4,3,upZ);
+  prism(M.dark,[[1052,506],[1080,481],[1086,481],[1058,507]],q,2.2,3,upZ);
+  prism(M.orange,[[1078,474],[1100,472],[1095,478],[1072,480]],q,2.2,4,upZ);
+  for(const [x,y0,y1] of [[500,58,132],[478,56,104]]){cyl(M.gun,V(x,y0,q*76),V(x,y0+22,q*76),3,2.6,8); cyl(M.white,V(x,y0+22,q*76),V(x,y1,q*76),1.7,.8,6); cyl(M.orange,V(x,y1-26,q*76),V(x,y1-21,q*76),2.4);}
+}
+
+/* ---------- engine block (6 hex nozzles, layout from rear view) ---------- */
+// rear-view pixel -> model (z sideways, y up)
+const RZ=px=>(px-724)*.364, RY=py=>(640-py)*.364-5;
+const lerpT=(t,v)=>{let i=0; while(i<t.length-2&&v>t[i+1][0])i++; const a=t[i],b=t[i+1]; return a[1]+(b[1]-a[1])*THREE.MathUtils.clamp((v-a[0])/(b[0]-a[0]),0,1);};
+const FRONT=[[0,500],[60,500],[90,462],[150,478],[225,512]], BACK=[[0,642],[75,642],[105,626],[150,590],[225,546]];
+function fixWinding(g){
+  const G=g.index?g.toNonIndexed():g, A=G.attributes.position.array, a=V(),b=V(),c=V(), o=V().fromArray(A,0); let vol=0;
+  for(let i=0;i<A.length;i+=9){a.fromArray(A,i).sub(o);b.fromArray(A,i+3).sub(o);c.fromArray(A,i+6).sub(o);vol+=a.dot(b.cross(c));}
+  if(vol<0)for(let i=0;i<A.length;i+=9)for(let k=0;k<3;k++){const t=A[i+3+k];A[i+3+k]=A[i+6+k];A[i+6+k]=t;}
+  return G;
+}
+// outline drawn as seen from astern, pushed through the hull between two x positions
+function stern(mat,pts,q,front=z=>lerpT(FRONT,z),back=z=>lerpT(BACK,z)){
+  const m=pts.map(([a,b])=>new THREE.Vector2(RZ(a),RY(b))), dense=[];
+  for(let i=0;i<m.length;i++){const a=m[i],b=m[(i+1)%m.length],n=Math.max(1,Math.ceil(Math.abs(b.x-a.x)/16)); for(let k=0;k<n;k++)dense.push(a.clone().lerp(b,k/n));}
+  const g=new THREE.ExtrudeGeometry(new THREE.Shape(dense),{depth:1,bevelEnabled:false});
+  const P=g.attributes.position;
+  for(let i=0;i<P.count;i++){const z=P.getX(i),y=P.getY(i),t=P.getZ(i),az=Math.abs(z); P.setXYZ(i,front(az)+(back(az)-front(az))*t,y,q*z);}
+  add(fixWinding(g),mat);
+}
+const at_=v=>()=>v;
+for(const q of [-1,1]){
+  // chevron shoulder frame that carries both the outriggers and the lower fins
+  use('wings:'+side(q));
+  stern(M.white,[[972,541],[1012,543],[1056,595],[1034,658],[984,676],[952,696],[892,696],[894,674],[964,668],[998,643],[1014,596],[978,566]],q);
+  stern(M.orange,[[1006,563],[1021,566],[1041,596],[1006,640],[993,640],[1025,596]],q,at_(622),at_(636));
+  // long triangular outrigger: upper bar, lower bar, tip, inner chevron
+  stern(M.white,[[1010,542],[1070,551],[1180,566],[1306,583],[1330,590],[1306,594],[1180,578],[1070,565],[1030,560]],q);
+  stern(M.white,[[1330,590],[1318,602],[1200,630],[1060,668],[1034,658],[1040,644],[1190,611],[1300,590]],q);
+  stern(M.white,[[1180,578],[1198,578],[1222,598],[1206,622],[1190,617],[1204,598]],q);
+  stern(M.dark,[[1030,560],[1180,578],[1204,598],[1190,611],[1042,644],[1055,596]],q,z=>lerpT(FRONT,z)+24,z=>lerpT(BACK,z)-24);
+  stern(M.dark,[[1222,590],[1300,589],[1224,608]],q,z=>lerpT(FRONT,z)+12,z=>lerpT(BACK,z)-12);
+  for(const [a,b,py,m] of [[1078,1112,596,M.amber],[1090,1118,606,M.amber],[1230,1272,596,M.blue],[1096,1114,622,M.blue]])
+    stern(m,[[a,py-1.6],[b,py-1.6],[b,py+1.6],[a,py+1.6]],q,z=>lerpT(BACK,z)-24,z=>lerpT(BACK,z)-8);
+  for(const x of [1100,1140])stern(M.grey,[[x,567],[x+9,568],[x-4,640],[x-13,642]],q,z=>lerpT(BACK,z)-22,z=>lerpT(BACK,z)-14);
+  // upper armour sweeping from the spine out to the wing
+  stern(M.white,[[940,462],[1018,474],[1090,525],[1170,548],[1180,562],[1070,550],[1008,541],[948,506]],q,at_(470),z=>lerpT(BACK,z)-6);
+  stern(M.orange,[[1030,481],[1050,486],[1084,509],[1064,507]],q,at_(520),at_(600));
+  // lower fin, rooted in the chevron
+  const f0=z=>lerpT([[100,468],[165,548]],z), f1=z=>lerpT([[100,566],[165,592]],z);
+  stern(M.white,[[1008,668],[1066,656],[1170,838],[1166,845],[1134,838],[1080,742],[1020,690]],q,f0,f1);
+  stern(M.orange,[[1056,765],[1080,765],[1127,821],[1110,822]],q,z=>f1(z)-8,z=>f1(z)+2);
+  stern(M.dark,[[1004,686],[1020,688],[1078,745],[1060,742]],q,at_(500),at_(560));
+
+  use('engine');
+  // armour around the nozzle cluster
+  stern(M.white,[[826,500],[948,496],[976,540],[950,540],[936,516],[832,516]],q,at_(505),at_(644));
+  stern(M.white,[[746,462],[782,466],[852,540],[824,552],[790,514],[746,500]],q,at_(500),at_(646));
+  stern(M.orange,[[806,524],[814,522],[828,545],[820,546]],q,at_(640),at_(649));
+  stern(M.dark,[[782,466],[826,500],[832,516],[950,516],[972,566],[1014,596],[998,643],[964,668],[894,674],[860,700],[724,700],[724,500],[782,490]],q,at_(540),at_(626));
+  stern(M.white,[[860,676],[894,674],[892,696],[868,716],[836,716],[842,696]],q,at_(500),at_(642));
+  stern(M.white2,[[790,728],[842,716],[868,716],[852,730],[806,742],[774,764],[762,750]],q,at_(500),at_(638));
+  stern(M.grey,[[746,760],[790,728],[806,742],[760,776]],q,at_(520),at_(632));
+  for(const [a,b,py] of [[866,905,544],[886,926,693],[729,760,636]])stern(M.blue,[[a,py-3],[b,py-3],[b,py+3],[a,py+3]],q,at_(636),at_(647));
+  for(const [a,b,py] of [[728,766,770],[862,880,716]])stern(M.amber,[[a,py-2],[b,py-2],[b,py+2],[a,py+2]],q,at_(634),at_(643));
+  stern(M.white,[[724,772],[758,772],[748,820],[730,820]],q,at_(520),at_(610));
+}
+use('engine');
+// raised dorsal spine running from the bridge to the nozzles, with stepped louvres
+hull3(M.white,[[286,17,100],[286,30,64],[600,23,54],[600,40,40],[646,22,44],[646,32,36]].flatMap(([x,z,y])=>[V(x,y,z),V(x,y,-z)]));
+box(M.dark,440,86,0,120,3,12,0,0,-.147);
+for(const q of [-1,1])for(let i=0;i<4;i++){const x=345+i*72, y=80-i*10;
+  beam(M.white2,V(x,y,q*22),V(x+54,y-17,q*(52+i*3)),5,13); beam(M.dark,V(x+8,y-7,q*22),V(x+60,y-24,q*(50+i*3)),4,9); box(M.blue,x+52,y-18,q*(53+i*3),10,2,2);}
+
+const EN=[[0,25,21.5],[0,-27,21.5],[-32,-5,18.5],[32,-5,18.5],[-68,9,21.5],[68,9,21.5]];
+const glow=(()=>{const c=document.createElement('canvas');c.width=c.height=128;const g=c.getContext('2d'),r=g.createRadialGradient(64,64,0,64,64,64);
+  r.addColorStop(0,'rgba(210,245,255,1)');r.addColorStop(.25,'rgba(50,180,255,.55)');r.addColorStop(1,'rgba(0,60,255,0)');g.fillStyle=r;g.fillRect(0,0,128,128);return new THREE.CanvasTexture(c);})();
+const fx=new THREE.Group(); grp('engine').add(fx);
+const plumeMat=new THREE.ShaderMaterial({transparent:true,depthWrite:false,blending:THREE.AdditiveBlending,side:THREE.DoubleSide,uniforms:{t:{value:0}},
+  vertexShader:'varying vec2 u;void main(){u=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+  fragmentShader:'uniform float t;varying vec2 u;void main(){float a=pow(clamp(1.-u.y,0.,1.),2.2)*(.82+.18*sin(u.y*38.-t*22.));gl_FragColor=vec4(.1,.55,1.,a*.42);}'});
+for(const [z,y,r] of EN){
+  const x=640;
+  cyl(M.grey,V(585,y,z),V(x+8,y,z),r+1,r+1,6);
+  cyl(M.dark,V(x+8,y,z),V(x+22,y,z),r+2,r,6);
+  for(let k=0;k<12;k++){const a=k*Math.PI/6; box(M.gun,x-14,y+Math.cos(a)*(r+2.4),z+Math.sin(a)*(r+2.4),62,1.5,1.5);}
+  cyl(M.white2,V(596,y,z),V(603,y,z),r+5,r+5,6); cyl(M.orange,V(601.5,y,z),V(603,y,z),r+5.4,r+5.4,6);
+  for(const a of [Math.PI/2,Math.PI*1.5]){const ay=y+Math.cos(a)*(r+9),az=z+Math.sin(a)*(r+9);
+    cyl(M.gun,V(560,ay,az),V(582,ay,az),2.6,2.6,8); cyl(M.white2,V(582,ay,az),V(598,ay,az),1.5,1.5,8);}
+  for(const [rad,tube,mat] of [[r-1,2.4,M.grey],[r*.68,1.3,M.blue],[r*.36,1,M.blue]]){
+    const g=new THREE.TorusGeometry(rad,tube,6,rad>15?6:24); g.rotateY(Math.PI/2); g.translate(x+23,y,z); add(g,mat);
+  }
+  for(const [rad,tube,mat,dx] of [[r+3.5,1.4,M.white,17],[r*.86,.9,M.dark,25],[r*.52,1.1,M.grey,24.5]]){
+    const g=new THREE.TorusGeometry(rad,tube,6,6); g.rotateY(Math.PI/2); g.translate(x+dx,y,z); add(g,mat);
+  }
+  for(let k=0;k<6;k++){const a=k*Math.PI/3, cy=y+Math.cos(a)*(r+1), cz=z+Math.sin(a)*(r+1);
+    box(M.white2,x+19,cy,cz,9,4.4,4.4); box(M.blue,x+24,cy,cz,1,2,2);
+    box(M.grey,x+25,y+Math.cos(a+.52)*r*.66,z+Math.sin(a+.52)*r*.66,2,2.4,2.4);}
+  cyl(M.grey,V(x+22,y,z),V(x+31,y,z),r*.22,r*.07,10);
+  for(let k=0;k<8;k++)box(M.dark,x+23.5,y,z,1,1.4,r*1.4,k*Math.PI/8);
+  const core=new THREE.Mesh(new THREE.CircleGeometry(r*.72,24),new THREE.MeshBasicMaterial({color:new THREE.Color(.02,.32,.8)}));
+  core.position.set(x+22.5,y,z); core.rotation.y=Math.PI/2; grp('engine').add(core);
+  const hot=new THREE.Mesh(new THREE.CircleGeometry(r*.18,20),new THREE.MeshBasicMaterial({color:new THREE.Color(.8,2,2.6)}));
+  hot.position.set(x+31.5,y,z); hot.rotation.y=Math.PI/2; fx.add(hot);
+  const sp=new THREE.Sprite(new THREE.SpriteMaterial({map:glow,blending:THREE.AdditiveBlending,depthWrite:false,opacity:.22}));
+  sp.position.set(x+32,y,z); sp.scale.setScalar(66); fx.add(sp);
+  const pg=new THREE.CylinderGeometry(3,r*.62,150,20,1,true); pg.rotateZ(-Math.PI/2); pg.translate(x+99,y,z);
+  fx.add(new THREE.Mesh(pg,plumeMat));
+}
+
+// cross braces so the aft blades are carried by the hull
+for(const q of [-1,1]){use('frame:'+side(q));
+  for(const [x,y] of [[385,37],[450,43],[520,44],[590,38],[440,-34],[520,-40],[580,-30]]){
+    const o=W(x)+24*THREE.MathUtils.clamp((x-224)/222,0,1)-6; beam(M.grey,V(x,y,q*W(x)*.55),V(x,y,q*o),7,10); box(M.white2,x,y,q*(o-3),14,11,8);}
+}
+/* ---------- merge ---------- */
+for(const [key,byMat] of parts)for(const [mat,list] of byMat){
+  let n=0; for(const g of list)n+=g.attributes.position.count;
+  const g=new THREE.BufferGeometry();
+  for(const [name,size] of [['position',3],['normal',3],['uv',2]]){
+    const a=new Float32Array(n*size); let o=0; for(const s of list){a.set(s.attributes[name].array,o);o+=s.attributes[name].array.length;}
+    g.setAttribute(name,new THREE.BufferAttribute(a,size));
+  }
+  const m=new THREE.Mesh(g,mat); m.castShadow=m.receiveShadow=!mat.isMeshBasicMaterial; grp(key).add(m);
+}
+
+/* ---------- lights ---------- */
+scene.add(new THREE.HemisphereLight(0x9fc4ff,0x151b2a,.5));
+const sun=new THREE.DirectionalLight(0xfff0dd,1.75); sun.position.set(-600,700,600); sun.castShadow=true;
+sun.shadow.mapSize.set(2048,2048); Object.assign(sun.shadow.camera,{left:-750,right:750,top:450,bottom:-450,near:200,far:2200}); sun.shadow.bias=-.0004; sun.shadow.normalBias=1.2; scene.add(sun);
+const rim=new THREE.DirectionalLight(0x3d9bff,1.6); rim.position.set(800,100,-500); scene.add(rim);
+const fill=new THREE.DirectionalLight(0xb9cbe6,1.05); fill.position.set(100,-250,600); scene.add(fill);
+const fill2=new THREE.DirectionalLight(0x8fb4e8,.8); fill2.position.set(-100,-600,-300); scene.add(fill2);
+
+/* ---------- space backdrop ---------- */
+const space=new THREE.Group(); scene.add(space);
+{
+  const pos=[],col=[];
+  for(let i=0;i<3500;i++){const v=V(rnd()-.5,rnd()-.5,rnd()-.5).normalize().multiplyScalar(9000);pos.push(v.x,v.y,v.z);const b=.15+Math.pow(rnd(),4)*1.2;col.push(b*.8,b*.9,b);}
+  const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));g.setAttribute('color',new THREE.Float32BufferAttribute(col,3));
+  space.add(new THREE.Points(g,new THREE.PointsMaterial({size:2,sizeAttenuation:false,vertexColors:true})));
+  for(let i=0;i<22;i++){const s=new THREE.Sprite(new THREE.SpriteMaterial({map:glow,blending:THREE.AdditiveBlending,depthWrite:false,opacity:.05+rnd()*.07}));
+    s.position.set(2500+rnd()*2500,-1500+rnd()*2200,-5500+rnd()*2500);s.scale.setScalar(900+rnd()*2200);space.add(s);}
+  const planet=new THREE.Mesh(new THREE.SphereGeometry(1500,64,48),new THREE.ShaderMaterial({
+    vertexShader:'varying vec3 n,p,v;void main(){p=position/1500.;n=normalize(mat3(modelMatrix)*normal);vec4 w=modelMatrix*vec4(position,1.);v=normalize(cameraPosition-w.xyz);gl_Position=projectionMatrix*viewMatrix*w;}',
+    fragmentShader:`varying vec3 n,p,v;
+    float h(vec3 q){return fract(sin(dot(q,vec3(12.9,78.2,37.7)))*43758.5);}
+    float nz(vec3 q){vec3 i=floor(q),f=fract(q);f=f*f*(3.-2.*f);return mix(mix(mix(h(i),h(i+vec3(1,0,0)),f.x),mix(h(i+vec3(0,1,0)),h(i+vec3(1,1,0)),f.x),f.y),mix(mix(h(i+vec3(0,0,1)),h(i+vec3(1,0,1)),f.x),mix(h(i+vec3(0,1,1)),h(i+vec3(1,1,1)),f.x),f.y),f.z);}
+    float fb(vec3 q){float s=0.,a=.5;for(int i=0;i<5;i++){s+=a*nz(q);q*=2.1;a*=.5;}return s;}
+    void main(){float d=max(dot(n,normalize(vec3(-.8,.5,.15))),0.);
+    vec3 c=mix(vec3(.015,.045,.11),vec3(.09,.09,.065),smoothstep(.48,.58,fb(p*3.)));
+    c=mix(c,vec3(.55,.56,.6),smoothstep(.5,.78,fb(p*6.+fb(p*3.)*2.)));
+    float r=pow(1.-max(dot(n,v),0.),3.);
+    gl_FragColor=vec4(c*(d*1.1+.015)+vec3(.1,.35,.9)*r*(d+.08),1.);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+    }`}));
+  planet.position.set(4000,-500,-6100); space.add(planet);
+}
+
+/* ---------- camera, controls, UI ---------- */
+const head=new THREE.DirectionalLight(0xdfeaff,.65); head.position.set(0,0,1); camera.add(head,head.target); head.target.position.set(0,0,-1); scene.add(camera);
+const controls=new OrbitControls(camera,renderer.domElement);
+controls.enableDamping=true; controls.dampingFactor=.07; controls.minDistance=300; controls.maxDistance=6000;
+controls.autoRotateSpeed=.5; controls.autoRotate=!matchMedia('(prefers-reduced-motion: reduce)').matches;
+const VIEWS={hero:[-.68,.3,.67],side:[0,0,1],front:[-1,.02,.001],rear:[1,.02,.001],top:[0,1,.001],bottom:[0,-1,.001]};
+const FIT={hero:[660,200],side:[780,130],front:[240,150],rear:[240,150],top:[800,250],bottom:[800,250]};
+const target=V(0,12,0); let tween=null;
+function dist(k){const [hw,hh]=FIT[k],t=Math.tan(THREE.MathUtils.degToRad(15));return Math.max(hw/(t*camera.aspect),hh/t)*(innerWidth>700?1.24:1.08)+(k==='rear'?600:k==='front'?260:0);}
+function view(k,instant){
+  const far=instant?1:spread(goal);
+  const p=V(...VIEWS[k]).normalize().multiplyScalar(dist(k)*far).add(target);
+  if(instant){camera.position.copy(p);controls.target.copy(target);}
+  else tween={a:camera.position.clone().sub(controls.target),b:p.clone().sub(target),t0:performance.now(),from:controls.target.clone()};
+}
+const shift=()=>innerWidth>700?camera.setViewOffset(innerWidth,innerHeight,90,0,innerWidth,innerHeight):camera.clearViewOffset();
+shift(); view('hero',true);
+const $=id=>document.getElementById(id);
+function press(id,fn){const b=$(id);b.setAttribute('aria-pressed',id==='spin'?controls.autoRotate:b.getAttribute('aria-pressed'));
+  b.onclick=()=>{const on=b.getAttribute('aria-pressed')!=='true';b.setAttribute('aria-pressed',on);fn(on);};}
+let showLabels=false;
+press('spin',on=>controls.autoRotate=on);
+press('lab',on=>showLabels=on);
+press('space',on=>{space.visible=on;});
+press('engine',on=>fx.visible=on);
+press('clean',on=>{document.body.classList.toggle('clean',on);$('clean').textContent=on?'UI 보이기':'UI 숨기기';});
+document.querySelectorAll('[data-v]').forEach(b=>b.onclick=()=>{if(sel)select('');controls.autoRotate=false;$('spin').setAttribute('aria-pressed',false);view(b.dataset.v);});
+controls.addEventListener('start',()=>tween=null);
+scene.background=new THREE.Color(0x030a14);
+const grid=new THREE.GridHelper(2400,48,0x1d4266,0x10283f); grid.position.y=-190; scene.add(grid);
+
+// part key, name, detail, label anchor
+const PARTS=[
+ ['bow','함수','블루 발광 센서',[-530,24,0]],
+ ['armor','외부 장갑','패널 분할선 및 체결부',[-150,48,0]],
+ ['bridge','함교','발광 창문과 창틀',[142,150,0]],
+ ['frame','측면 프레임','보강재와 에너지 발광 구조',[60,-5,108]],
+ ['engine','엔진','엔진 코어, 엔진룸 배관, 노즐 6기',[640,40,0]],
+ ['wings','기동 날개','분할선과 오렌지 포인트',[515,16,215]],
+ ['weapons','무장','포탑 외부 세부 구조',[-278,56,0]],
+ ['belly','하부 장갑','장갑 패널 분할선',[-230,-52,0]],
+ ['hangar','격납고','출입구와 내부 격납 공간',[190,-75,0]]];
+const OFF={bow:[-250,0,0],armor:[0,150,0],bridge:[0,300,0],engine:[300,0,0],belly:[0,-150,0],hangar:[0,-300,0],
+ 'frame:P':[0,0,190],'frame:S':[0,0,-190],'wings:P':[40,0,260],'wings:S':[40,0,-260],
+ 'weapons:top':[0,235,0],'weapons:bottom':[0,-235,0],'weapons:P':[0,0,310],'weapons:S':[0,0,-310],core:[0,0,0]};
+const LB=PARTS.map(([id,name,,p])=>{const e=document.createElement('div');e.className='lb';e.innerHTML=`<span>${name}</span><i></i>`;$('labels').append(e);
+  const key=id==='frame'||id==='wings'?id+':P':id==='weapons'?'weapons:top':id;
+  return {e,id,key,p:V(...p)};});
+let goal=0, amt=0, sel='';
+const spread=a=>1+a*1.05;
+function setGoal(v){goal=v; $('gap').value=v*100; $('boom').setAttribute('aria-pressed',v>0); $('boom').textContent=v>0?'다시 조립':'전체 분해';}
+$('boom').onclick=()=>{const on=goal===0; if(on&&sel)select(''); setGoal(on?1:0);};
+$('gap').oninput=e=>setGoal(e.target.value/100);
+function place(a){for(const [k,g] of groups){const o=OFF[k]; g.position.set(o[0]*a,o[1]*a,o[2]*a);}}
+function select(id){
+  sel=id;
+  for(const [k,g] of groups)g.visible=!id||k.split(':')[0]===id;
+  document.querySelectorAll('[data-p]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.p===id));
+  const P=PARTS.find(p=>p[0]===id);
+  $('info').textContent=P?`${P[1]}: ${P[2]}`:'파츠 이름을 누르면 그 파츠만 보입니다.';
+  controls.autoRotate=false; $('spin').setAttribute('aria-pressed',false);
+  if(!id){controls.minDistance=300; view('hero'); return;}
+  // frame the isolated part (both sides for paired parts)
+  place(amt); ship.updateMatrixWorld(true);
+  const bx=new THREE.Box3();
+  for(const [k,g] of groups)if(g.visible)g.traverse(o=>{if(o.isMesh&&!fx.getObjectById(o.id))bx.expandByObject(o);});
+  const c=bx.getCenter(V()), r=bx.getSize(V()).length()/2, t=Math.tan(THREE.MathUtils.degToRad(15))*Math.min(1,camera.aspect);
+  const dir=V(...({belly:[-.5,-.65,.57],hangar:[-.25,.2,.95],engine:[.8,.28,.53],bow:[-.55,.55,.63],frame:[-.3,.2,.93],wings:[.1,.6,.8]}[id]||[-.6,.45,.66])).normalize();
+  controls.minDistance=60;
+  tween={a:camera.position.clone().sub(controls.target),b:dir.multiplyScalar(r/t*.95),t0:performance.now(),from:controls.target.clone(),to:c};
+}
+for(const [id,name] of PARTS){const b=document.createElement('button'); b.dataset.p=id; b.textContent=name; b.setAttribute('aria-pressed',false); $('info').before(b);}
+document.querySelectorAll('[data-p]').forEach(b=>b.onclick=()=>select(b.dataset.p));
+
+const rt=new THREE.WebGLRenderTarget(1,1,{type:THREE.HalfFloatType,samples:4});
+const composer=new EffectComposer(renderer,rt);
+composer.setPixelRatio(renderer.getPixelRatio()); composer.setSize(innerWidth,innerHeight);
+composer.addPass(new RenderPass(scene,camera));
+composer.addPass(new UnrealBloomPass(new THREE.Vector2(innerWidth,innerHeight),.45,.4,1.5));
+composer.addPass(new OutputPass());
+addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;shift();camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight);composer.setSize(innerWidth,innerHeight);});
+
+$('msg').remove();
+const v=V();
+renderer.setAnimationLoop(ms=>{
+  if(tween){
+    const k=Math.min((performance.now()-tween.t0)/900,1),e=k*k*(3-2*k);
+    const q=new THREE.Quaternion().setFromUnitVectors(tween.a.clone().normalize(),tween.b.clone().normalize());
+    const d=tween.a.clone().normalize().applyQuaternion(new THREE.Quaternion().slerp(q,e)).multiplyScalar(THREE.MathUtils.lerp(tween.a.length(),tween.b.length(),e));
+    controls.target.lerpVectors(tween.from,tween.to||target,e); camera.position.copy(controls.target).add(d); if(k===1)tween=null;
+  }
+  // ease the exploded amount, pulling the camera back to match
+  const prev=amt; amt+=(goal-amt)*.09; if(Math.abs(goal-amt)<.002)amt=goal;
+  if(amt!==prev){place(amt); if(!sel&&!tween)camera.position.sub(controls.target).multiplyScalar(spread(amt)/spread(prev)).add(controls.target);}
+  grid.position.y=-190-amt*260;
+  [M.lamp0,M.lamp1,M.lamp2].forEach((m,i)=>{const on=(Math.floor(ms/220)+3-i)%3===0; m.color.setRGB(on?3:.5,on?1.7:.28,on?.35:.05);});
+  controls.update(); plumeMat.uniforms.t.value=ms/1000; grid.visible=!space.visible;
+  composer.render();
+  for(const l of LB){
+    v.copy(l.p); const o=OFF[l.key]; v.x+=o[0]*amt; v.y+=o[1]*amt; v.z+=o[2]*amt; v.project(camera);
+    l.e.style.display=(showLabels||amt>.5)&&!sel&&v.z<1?'block':'none';
+    l.e.style.left=(v.x+1)/2*innerWidth+'px'; l.e.style.top=(1-v.y)/2*innerHeight+'px';
+  }
+});
+</script>
+<script>
+setTimeout(()=>{const m=document.getElementById('msg');if(m)m.textContent='3D를 불러오지 못했습니다. WebGL 지원 브라우저에서 새로고침해 주세요.';},15000);
+</script>
+</body>
+</html>
