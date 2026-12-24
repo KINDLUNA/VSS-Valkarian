@@ -1,23 +1,19 @@
-# Builds warp.html: the 3D viewer turned into a frame-by-frame warp-jump renderer (window.renderFrame(t)).
-import os, sys
-HERE = os.path.dirname(os.path.abspath(__file__))
-src = open(sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, 'viewer-src.html'), encoding='utf-8').read()
-
-def rep(old, new):
-    global src
-    assert src.count(old) == 1, old
-    src = src.replace(old, new)
-
-rep("uniforms:{t:{value:0}}", "uniforms:{t:{value:0},boost:{value:1}}")
-rep("'uniform float t;varying", "'uniform float t,boost;varying")
-rep("gl_FragColor=vec4(.1,.55,1.,a*.42);", "gl_FragColor=vec4(.1,.55,1.,a*.42*boost);")
-rep("composer.addPass(new UnrealBloomPass(new THREE.Vector2(innerWidth,innerHeight),.45,.4,1.5));",
-    "const bloom=new UnrealBloomPass(new THREE.Vector2(innerWidth,innerHeight),.45,.4,1.5);composer.addPass(bloom);")
-rep("</head>", "<style>header,nav,#parts,#labels,#msg{display:none!important}</style></head>")
-
-WARP = r"""
-renderer.setAnimationLoop(null);
-camera.clearViewOffset(); grid.visible=false;
+<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><title>Warp film renderer</title><style>body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style></head><body>
+<!-- Frame-by-frame renderer for img/warp.mp4: window.renderFrame(seconds). Drive it with render-warp.js. -->
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<script type="module">
+import * as THREE from 'three';
+import {EffectComposer} from 'three/addons/postprocessing/EffectComposer.js';
+import {RenderPass} from 'three/addons/postprocessing/RenderPass.js';
+import {UnrealBloomPass} from 'three/addons/postprocessing/UnrealBloomPass.js';
+import {OutputPass} from 'three/addons/postprocessing/OutputPass.js';
+import {createStage} from '../js/stage.js';
+import {V,rnd,reseed} from '../js/kit.js';
+const renderer=new THREE.WebGLRenderer({preserveDrawingBuffer:true}); renderer.setSize(innerWidth,innerHeight); document.body.append(renderer.domElement);
+const {scene,ship,space,planet,plumeMat,glow}=await createStage(renderer,{base:'../'});
+const camera=new THREE.PerspectiveCamera(30,innerWidth/innerHeight,5,30000);
+const composer=new EffectComposer(renderer,new THREE.WebGLRenderTarget(innerWidth,innerHeight,{samples:4,type:THREE.HalfFloatType}));composer.addPass(new RenderPass(scene,camera));
+const bloom=new UnrealBloomPass(new THREE.Vector2(innerWidth,innerHeight),.4,.5,1.02);composer.addPass(bloom);composer.addPass(new OutputPass()); reseed(99);
 const sm=(a,b,x)=>{const t=THREE.MathUtils.clamp((x-a)/(b-a),0,1);return t*t*(3-2*t);};
 // streak field around the flight axis; the ship stays put and the universe rushes past
 const NS=1800, sp=[], sg=new THREE.BufferGeometry(), sPos=new Float32Array(NS*6), sCol=new Float32Array(NS*6);
@@ -32,19 +28,18 @@ for(const [r,w] of [[260,5],[230,2],[300,1.5]]){const m=new THREE.Mesh(new THREE
 const gateGlow=new THREE.Sprite(new THREE.SpriteMaterial({map:glow,blending:THREE.AdditiveBlending,depthWrite:false,transparent:true}));
 gateGlow.scale.setScalar(900); gate.add(gateGlow);
 // camera as [azimuth, elevation, distance, target x, target y, roll, fov]; HERO is fitted to the hero illustration's landmarks
-const HERO=[2.2632,0.006,1350.77,-144.38,17.02,-0.1135,26.40];
+const HERO=[1.9654,0.1152,1722.49,-98.07,-1.37,-0.085,25.54];
 const camAt=p=>{const [az,el,d,tx,ty,roll,fov]=p;camera.fov=fov;camera.updateProjectionMatrix();
   camera.position.set(Math.cos(el)*Math.cos(az)*d+tx,Math.sin(el)*d+ty,Math.cos(el)*Math.sin(az)*d);
   camera.up.set(0,1,0);camera.lookAt(tx,ty,0);camera.rotateZ(roll);};
 // park the planet where the illustration's planet sits (centre ~(964,635) px, radius ~700 px) as seen from HERO
-const planet=space.children.find(o=>o.geometry&&o.geometry.type==='SphereGeometry');
 const planetFrom=planet.position.clone();
 camAt(HERO); camera.updateMatrixWorld();
 {const pd=V(964/1672*2-1,1-635/941*2,.5).unproject(camera).sub(camera.position).normalize(), fwd=camera.getWorldDirection(V());
  const Z=1500*(470.5/Math.tan(THREE.MathUtils.degToRad(HERO[6]/2)))/700; window.planetTo=camera.position.clone().addScaledVector(pd,Z/pd.dot(fwd));}
 let lastT=0, travel=0;
 window.DUR=11;
-window.renderFrame=t=>{
+window.renderFrame=(t,draw=true)=>{
   const dt=t-lastT; lastT=t;
   const charge=sm(1.6,3.6,t)*(1-sm(7.6,8.6,t)), jump=sm(3.6,4.3,t), warp=sm(3.9,5,t), exit=sm(7.2,8.1,t), settle=sm(7.6,10.3,t);
   const speed=40+charge*260+(jump*9000+warp*16000)*(1-exit); travel+=speed*dt;
@@ -69,12 +64,11 @@ window.renderFrame=t=>{
   camera.position.add(V(Math.sin(t*61)*shake,Math.cos(t*53)*shake,0));
   // flashes: into warp, and a softer one dropping out
   const flash=Math.exp(-(((t-4.05)/.16)**2))+.6*Math.exp(-(((t-7.75)/.2)**2));
-  renderer.toneMappingExposure=1+flash*1.4; bloom.strength=.45+charge*.2+flash*1.1+warp*.25*(1-exit);
-  [M.lamp0,M.lamp1,M.lamp2].forEach((m,i)=>{const on=(Math.floor(t*1000/220)+3-i)%3===0;m.color.setRGB(on?3:.5,on?1.7:.28,on?.35:.05);});
-  composer.render();
+  renderer.toneMappingExposure=.9+flash*1.4; bloom.strength=.4+charge*.2+flash*1.1+warp*.25*(1-exit);
+  if(draw)composer.render();
 };
-"""
-i = src.rindex('</script>', 0, src.index('<script>\nsetTimeout') if '<script>\nsetTimeout' in src else len(src))
-src = src[:i] + WARP + src[i:]
-open(os.path.join(HERE, 'warp.html'), 'w', encoding='utf-8').write(src)
-print('ok')
+// jump to t: integrate travel frame by frame so parallel workers agree
+window.seek=t=>{for(let i=0;i<Math.round(t*30);i++)renderFrame(i/30,false);};
+
+window.ready=true;
+</script></body></html>
